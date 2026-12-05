@@ -1,13 +1,16 @@
 const $ = (id) => document.getElementById(id);
-let drill = null, state = null, selected = null, flipped = false, explorerRequest = 0;
+let engineOn = false, engineRequest = 0, noteSaved = Promise.resolve(), drill = null, state = null, selected = null, flipped = false, explorerRequest = 0;
 
 async function api(url, data) {
   const options = data === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   };
   const response = await fetch(url, options);
-  const json = await response.json();
-  if (!response.ok) throw new Error(json.error || "Request failed");
+  const json = await response.json().catch(() => {
+    throw new Error(`The server returned HTTP ${response.status} for ${url.split("?")[0]}. ` +
+      "Check that app.py is up to date, then restart the server.");
+  });
+  if (!response.ok) throw Object.assign(new Error(json.error || "Request failed"), { data: json });
   return json;
 }
 
@@ -18,6 +21,8 @@ async function run(task) {
 
 function show(next) {
   state = next;
+  markDirty(state.dirty);
+  $("note").value = state.comment;
   selected = null;
   drawBoard();
   $("info").textContent = `Repertoire for ${state.color}. ${state.turn} to move.`;
@@ -30,7 +35,10 @@ function show(next) {
     return button;
   }));
   if (!state.children.length) $("children").textContent = "No moves saved here yet.";
-  if (!drill) explore();
+  if (!drill) {
+    explore();
+    analyse();
+  }
 }
 
 function coordinate(kind, text) {
@@ -39,6 +47,70 @@ function coordinate(kind, text) {
   label.textContent = text;
   label.setAttribute("aria-hidden", "true");
   return label;
+}
+
+function markDirty(dirty) {
+  state.dirty = dirty;
+  document.title = `${dirty ? "* " : ""}Chess Repertoire`;
+}
+
+// Ring for captures (including en passant), dot for quiet moves.
+function markTargets() {
+  for (const button of $("board").querySelectorAll(".sq")) {
+    button.classList.remove("target", "capture");
+    const name = button.dataset.square;
+    if (!selected || !state.legal.some((m) => m.startsWith(selected + name))) continue;
+    const enPassant = state.pieces[selected].toLowerCase() === "p" && selected[0] !== name[0];
+    button.classList.add(state.pieces[name] || enPassant ? "capture" : "target");
+  }
+}
+
+// Only the piece image follows the pointer; the square stays where it is.
+function startDrag(down, from) {
+  if (down.button !== 0 || drill?.busy) return;
+  const square = down.currentTarget;
+  const image = square.querySelector("img");
+  const size = square.getBoundingClientRect().width;
+  let ghost = null;
+
+  const move = (event) => {
+    if (event.pointerId !== down.pointerId) return;
+    if (!ghost) {
+      // A small wobble still counts as a click.
+      if (Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 4) return;
+      ghost = image.cloneNode();
+      ghost.className = "drag-piece";
+      ghost.style.width = ghost.style.height = `${size}px`;
+      document.body.append(ghost);
+      image.style.visibility = "hidden";
+      selected = from;
+      markTargets();
+    }
+    ghost.style.left = `${event.clientX - size / 2}px`;
+    ghost.style.top = `${event.clientY - size / 2}px`;
+  };
+
+  const end = (event) => {
+    if (event.pointerId !== down.pointerId) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    if (!ghost) return; // it was a click
+    ghost.remove();
+    const to = document.elementFromPoint(event.clientX, event.clientY)?.closest("#board .sq")?.dataset.square;
+    if (event.type === "pointerup" && state.legal.some((m) => m.startsWith(from + to))) {
+      image.style.visibility = "";
+      selected = from;
+      clickSquare(to);
+    } else {
+      selected = null;
+      drawBoard();
+    }
+  };
+
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
 }
 
 function drawBoard() {
@@ -64,17 +136,20 @@ function drawBoard() {
       // Rank numbers down the left edge, file letters along the bottom.
       if (file === files[0]) button.append(coordinate("rank", rank));
       if (rank === ranks[7]) button.append(coordinate("file", file));
+      if (state.line.at(-1)?.uci.slice(0, 4).match(/../g).includes(name)) button.classList.add("last");
       if (name === selected) button.classList.add("selected");
-      if (selected && state.legal.some((m) => m.startsWith(selected + name))) {
-        // Ring for captures (including en passant), dot for quiet moves.
-        const enPassant = state.pieces[selected].toLowerCase() === "p" && selected[0] !== file;
-        button.classList.add(piece || enPassant ? "capture" : "target");
+      button.dataset.square = name;
+      if (piece && state.legal.some((m) => m.startsWith(name))) {
+        button.classList.add("movable");
+        button.onpointerdown = (event) => startDrag(event, name);
       }
       button.onclick = () => clickSquare(name);
       squares.push(button);
     }
   }
   $("board").replaceChildren(...squares);
+  $("evalbar").classList.toggle("flipped", flipped);
+  markTargets();
 }
 
 function clickSquare(name) {
@@ -178,6 +253,54 @@ async function explore() {
   }
 }
 
+function setEngineState(status) {
+  const button = $("engine-on");
+  button.dataset.status = status;
+  button.setAttribute("aria-pressed", String(engineOn));
+  button.textContent = `Stockfish: ${{ off: "off", running: "running", error: "not running" }[status]}`;
+}
+
+function showEval(share, label) {
+  $("evalfill").style.height = `${share}%`;
+  $("evaltext").textContent = label.replace("+", "");
+  $("evalbar").setAttribute("aria-label", `Engine evaluation ${label}`);
+}
+
+async function analyse() {
+  const request = ++engineRequest;
+  $("engine-lines").replaceChildren();
+  $("engine-status").textContent = "";
+  if (!engineOn) {
+    setEngineState("off");
+    $("evalbar").hidden = true;
+    return;
+  }
+  setEngineState("running");
+  $("evalbar").hidden = false;
+  $("engine-status").textContent = "Thinking...";
+  // Wait briefly so stepping quickly through moves does not queue searches.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  if (request !== engineRequest) return;
+  try {
+    const data = await api(`/api/engine?${new URLSearchParams({ fen: state.fen })}`);
+    if (request !== engineRequest) return;
+    showEval(data.bar, data.label);
+    $("engine-status").textContent = data.lines.length ? `Depth ${data.depth}. + favours White.` : "Game over.";
+    $("engine-lines").replaceChildren(...data.lines.map((line) => {
+      const row = document.createElement("tr");
+      row.insertCell().textContent = line.score;
+      row.insertCell().textContent = line.pv;
+      row.onclick = () => play(line.uci);
+      return row;
+    }));
+  } catch (error) {
+    if (request !== engineRequest) return;
+    setEngineState("error");
+    $("evalbar").hidden = true;
+    $("engine-status").textContent = error.message;
+  }
+}
+
 async function refreshSaved(list) {
   const names = list || (await api("/api/saved")).saved;
   $("saved").replaceChildren(...names.map((n) => new Option(n, n)));
@@ -192,8 +315,18 @@ for (const color of ["white", "black"]) {
   });
 }
 $("save").onclick = () => run(async () => {
+  await noteSaved;
   const name = $("name").value.trim();
-  const { saved } = await api("/api/save", { name });
+  let result;
+  try {
+    result = await api("/api/save", { name });
+  } catch (error) {
+    if (!error.data?.exists) throw error;
+    if (!confirm(`"${name}" already exists. Overwrite it?`)) return;
+    result = await api("/api/save", { name, overwrite: true });
+  }
+  const { saved } = result;
+  markDirty(false);
   await refreshSaved(saved);
   $("saved").value = name;
   $("message").textContent = `Saved "${name}".`;
@@ -204,6 +337,40 @@ $("load").onclick = () => run(async () => {
   const next = await api("/api/load", { name });
   flipped = next.color === "black";
   $("name").value = name;
+  show(next);
+});
+$("engine-on").onclick = () => {
+  engineOn = !engineOn;
+  analyse();
+};
+$("note").oninput = () => markDirty(true);
+$("note").onchange = () => {
+  const path = state.path, text = $("note").value;
+  noteSaved = run(async () => {
+    const next = await api("/api/comment", { path, text });
+    // Do not redraw: the user may already be somewhere else.
+    if (state.path.join() === path.join()) {
+      state.comment = next.comment;
+      state.pgn = next.pgn;
+      $("pgn").textContent = next.pgn;
+    }
+  });
+};
+$("export").onclick = () => run(async () => {
+  await noteSaved;
+  const link = document.createElement("a");
+  link.href = "/api/export";
+  link.download = "";
+  link.click();
+});
+$("import").onclick = () => $("import-file").click();
+$("import-file").onchange = () => run(async () => {
+  const file = $("import-file").files[0];
+  $("import-file").value = "";
+  if (!file || (state.dirty && !confirm("Importing replaces unsaved changes. Continue?"))) return;
+  const next = await api("/api/import", { pgn: await file.text(), color: flipped ? "black" : "white" });
+  flipped = next.color === "black";
+  $("name").value = "";
   show(next);
 });
 $("start").onclick = () => goTo([]);
@@ -219,21 +386,28 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function setDrillView(on) {
   $("drill-panel").hidden = !on;
+  if (on) {
+    engineRequest++;
+    $("evalbar").hidden = true;
+  }
   $("study-panel").hidden = on;
-  for (const id of ["new-white", "new-black", "name", "save", "saved", "load", "start", "back", "delete"]) {
+  for (const id of ["new-white", "new-black", "name", "save", "saved", "load", "import", "export", "start", "back", "delete"]) {
     $(id).disabled = on;
   }
   $("drill").textContent = on ? "Stop drill" : "Start drill";
 }
 
 async function startDrill() {
-  const { color, lines } = await api("/api/lines");
-  if (!lines.length) throw new Error("Add at least one move for your side before drilling.");
+  await noteSaved;
+  const { color, lines: every, due } = await api("/api/lines");
+  if (!every.length) throw new Error("Add at least one move for your side before drilling.");
+  if (!due.length && !confirm("No lines are due for review today. Practise all of them anyway?")) return;
+  const lines = due.length ? due : every;
   for (let i = lines.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [lines[i], lines[j]] = [lines[j], lines[i]];
   }
-  drill = { color, queue: lines, total: lines.length, done: 0, clean: 0, returnTo: state.path };
+  drill = { recorded: new Set(), color, queue: lines, total: lines.length, done: 0, clean: 0, returnTo: state.path };
   flipped = color === "black";
   setDrillView(true);
   await startLine();
@@ -284,6 +458,13 @@ async function answer(uci) {
   if (state.path.length < session.line.length) return advance();
 
   session.done++;
+  // Only the first attempt of each line counts towards the review schedule.
+  const id = session.line.join();
+  if (!session.recorded.has(id)) {
+    session.recorded.add(id);
+    await api("/api/result", { line: session.line, correct: !session.missed });
+    if (drill !== session) return;
+  }
   // A line with mistakes comes back at the end of the queue.
   if (session.missed) {
     session.queue.push(session.line);
@@ -318,4 +499,27 @@ $("hint").onclick = () => {
 };
 $("db").onchange = $("ratings").onchange = explore;
 
-run(async () => { await refreshSaved(); show(await api("/api/state", { path: [] })); });
+document.addEventListener("keydown", (event) => {
+  if (drill || event.target.matches("input, textarea, select") || document.querySelector(".promotion")) return;
+  let path = null;
+  if (event.key === "ArrowLeft" && state.path.length) path = state.path.slice(0, -1);
+  if (event.key === "ArrowRight" && state.children.length) path = [...state.path, state.children[0].uci];
+  if (event.key === "ArrowUp" && state.path.length) path = [];
+  if (path) {
+    event.preventDefault();
+    goTo(path);
+  }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (state?.dirty) event.preventDefault();
+});
+
+run(async () => {
+  await refreshSaved();
+  const first = await api("/api/state", { path: [] });
+  flipped = first.color === "black";
+  $("name").value = first.name;
+  if (first.name) $("saved").value = first.name;
+  show(first);
+});

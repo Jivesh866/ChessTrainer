@@ -7,8 +7,9 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <h1>Chess Repertoire</h1>
-  <div class="bar">
+  <header class="appbar">
+    <h1><span class="logo" aria-hidden="true"></span>Chess Repertoire</h1>
+    <div class="toolbar">
     <button id="new-white">New as White</button>
     <button id="new-black">New as Black</button>
     <input id="name" placeholder="Repertoire name">
@@ -16,11 +17,21 @@
     <select id="saved"></select>
     <button id="load">Load</button>
     <button id="drill">Start drill</button>
-  </div>
+    <button id="import">Import PGN</button>
+    <button id="export">Export PGN</button>
+    <input type="file" id="import-file" accept=".pgn,text/plain" hidden>
+    </div>
+  </header>
   <p id="message" role="status"></p>
   <main>
-    <section>
-      <div id="board"></div>
+    <section class="card board-card">
+      <div class="board-row">
+        <div id="evalbar" role="img" aria-label="Engine evaluation" hidden>
+          <div id="evalfill"></div>
+          <span id="evaltext"></span>
+        </div>
+        <div id="board"></div>
+      </div>
       <div class="bar">
         <button id="start">Start</button>
         <button id="back">Back</button>
@@ -30,15 +41,28 @@
       <p id="info"></p>
       <p id="line"></p>
     </section>
-    <section id="drill-panel" hidden>
+    <section id="drill-panel" class="card" hidden>
       <h2>Drill</h2>
       <p id="progress"></p>
       <p id="feedback" role="status"></p>
       <button id="hint">Show answer</button>
     </section>
     <section id="study-panel">
+      <div class="card">
       <h2>In your repertoire</h2>
       <div id="children" class="bar"></div>
+      </div>
+      <div class="card">
+      <h2>Notes on this position</h2>
+      <textarea id="note" rows="3" placeholder="Why do you play this?"></textarea>
+      </div>
+      <div class="card">
+      <h2>Engine</h2>
+      <button id="engine-on" aria-pressed="false">Stockfish: off</button>
+      <p id="engine-status"></p>
+      <table><tbody id="engine-lines"></tbody></table>
+      </div>
+      <div class="card">
       <h2>Lichess explorer</h2>
       <div class="bar">
         <select id="db"><option value="lichess">Lichess players</option><option value="masters">Masters</option></select>
@@ -53,8 +77,11 @@
         <thead><tr><th>Move</th><th>Games</th><th>White / Draw / Black</th></tr></thead>
         <tbody id="explorer"></tbody>
       </table>
+      </div>
+      <div class="card">
       <h2>PGN</h2>
       <pre id="pgn"></pre>
+      </div>
     </section>
   </main>
   <script src="{{ url_for('static', filename='app.js') }}"></script>

@@ -1,4 +1,6 @@
 """Repertoire tree, stored as a PGN game with variations."""
+import io
+import json
 import re
 from pathlib import Path
 
@@ -44,6 +46,10 @@ class Repertoire:
             raise ValueError("Cannot delete the starting position")
         self.node(path[:-1]).remove_variation(chess.Move.from_uci(path[-1]))
 
+    def set_comment(self, path, text):
+        # Braces would end a PGN comment early.
+        self.node(path).comment = text.replace("{", "(").replace("}", ")").strip()
+
     def lines(self):
         """Every branch as a UCI path, ending on a move by the repertoire's side."""
         mine = chess.WHITE if self.color == "white" else chess.BLACK
@@ -73,6 +79,7 @@ class Repertoire:
             line.append({"uci": uci, "san": parent.san(walker.move)})
         return {
             "color": self.color,
+            "comment": node.comment,
             "path": path,
             "fen": board.fen(),
             "turn": "white" if board.turn else "black",
@@ -110,6 +117,53 @@ def load(folder, name):
     if game is None or game.errors:
         raise ValueError("That PGN file is empty or contains invalid moves")
     return Repertoire(game=game)
+
+
+def import_pgn(text, default_color):
+    """Merge every game in a PGN text into one repertoire."""
+    handle = io.StringIO(text.lstrip("\ufeff"))
+    result = None
+    while (game := chess.pgn.read_game(handle)) is not None:
+        if game.errors:
+            raise ValueError("The PGN contains invalid or illegal moves")
+        if game.board().fen() != chess.STARTING_FEN:
+            raise ValueError("Only games from the normal starting position can be imported")
+        if result is None:
+            color = game.headers.get("RepertoireColor", default_color)
+            result = Repertoire(color if color in ("white", "black") else default_color)
+        stack = [(game, result.game)]
+        while stack:
+            source, target = stack.pop()
+            if source.comment and source.comment not in target.comment:
+                target.comment = f"{target.comment} {source.comment}".strip()
+            for child in source.variations:
+                match = (target.variation(child.move) if target.has_variation(child.move)
+                         else target.add_variation(child.move))
+                stack.append((child, match))
+    if result is None or not result.game.variations:
+        raise ValueError("No moves found in that PGN")
+    return result
+
+
+def write_draft(rep, folder, name, dirty):
+    """Keep a copy of the open repertoire so a restart does not lose it."""
+    path = Path(folder) / "autosave.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps({"name": name, "dirty": dirty, "pgn": str(rep.game)}), encoding="utf-8")
+    temp.replace(path)
+
+
+def read_draft(folder):
+    """Return (repertoire, name, dirty), or a blank one if there is no usable draft."""
+    try:
+        data = json.loads((Path(folder) / "autosave.json").read_text(encoding="utf-8"))
+        game = chess.pgn.read_game(io.StringIO(data["pgn"]))
+        if game is None or game.errors:
+            raise ValueError("bad draft")
+        return Repertoire(game=game), data["name"], data["dirty"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return Repertoire(), "", False
 
 
 def list_saved(folder):
