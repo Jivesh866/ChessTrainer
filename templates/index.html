@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess Repertoire</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <h1>Chess Repertoire</h1>
+  <div class="bar">
+    <button id="new-white">New as White</button>
+    <button id="new-black">New as Black</button>
+    <input id="name" placeholder="Repertoire name">
+    <button id="save">Save</button>
+    <select id="saved"></select>
+    <button id="load">Load</button>
+    <button id="drill">Start drill</button>
+  </div>
+  <p id="message" role="status"></p>
+  <main>
+    <section>
+      <div id="board"></div>
+      <div class="bar">
+        <button id="start">Start</button>
+        <button id="back">Back</button>
+        <button id="flip">Flip</button>
+        <button id="delete">Delete this move</button>
+      </div>
+      <p id="info"></p>
+      <p id="line"></p>
+    </section>
+    <section id="drill-panel" hidden>
+      <h2>Drill</h2>
+      <p id="progress"></p>
+      <p id="feedback" role="status"></p>
+      <button id="hint">Show answer</button>
+    </section>
+    <section id="study-panel">
+      <h2>In your repertoire</h2>
+      <div id="children" class="bar"></div>
+      <h2>Lichess explorer</h2>
+      <div class="bar">
+        <select id="db"><option value="lichess">Lichess players</option><option value="masters">Masters</option></select>
+        <select id="ratings">
+          <option value="1000,1200,1400">1000-1599</option>
+          <option value="1600,1800,2000" selected>1600-2199</option>
+          <option value="2200,2500">2200+</option>
+        </select>
+      </div>
+      <p id="opening"></p>
+      <table>
+        <thead><tr><th>Move</th><th>Games</th><th>White / Draw / Black</th></tr></thead>
+        <tbody id="explorer"></tbody>
+      </table>
+      <h2>PGN</h2>
+      <pre id="pgn"></pre>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
